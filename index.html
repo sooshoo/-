@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>贪食蛇20260329</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #f0f0f0; display: flex; align-items: center; justify-content: center; min-height: 100vh; font-family: monospace; }
+    #app { display: flex; flex-direction: column; align-items: center; }
+    #hud { width: 400px; background: #222; color: #fff; display: flex; justify-content: space-between; align-items: center; padding: 5px 12px; font-size: 11px; letter-spacing: 2px; }
+    #hud span { color: #ffaa00; }
+    canvas { display: block; image-rendering: pixelated; cursor: pointer; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div id="hud">
+    <div>LEVEL <span id="h-level">1</span></div>
+    <div>SCORE <span id="h-score">0</span></div>
+    <div>FOOD <span id="h-food">0</span>/3</div>
+  </div>
+  <canvas id="c" width="400" height="400"></canvas>
+</div>
+<script>
+const C = document.getElementById('c'), ctx = C.getContext('2d');
+const SZ = 10, COLS = 40, ROWS = 40, FOOD_PER_LEVEL = 3;
+let state, snake, dir, nextDir, food, obstacles, score, foodEaten, level;
+let demoSnake, demoDir, demoTimer, loopTimer;
+
+const LEVELS = [];
+for (let i = 0; i < 10; i++) LEVELS.push({ obstacles: 4 + i * 4 });
+
+function px(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(x * SZ, y * SZ, w * SZ, h * SZ);
+}
+
+function drawText(text, cx, cy, size, color, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.font = `bold ${size}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, cx, cy);
+  ctx.restore();
+}
+
+function drawBtn(text, cx, cy, w, h, bg, fg, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = bg;
+  ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
+  ctx.strokeStyle = fg;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(cx - w / 2 + 2, cy - h / 2 + 2, w - 4, h - 4);
+  ctx.fillStyle = fg;
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, cx, cy);
+  ctx.restore();
+}
+
+function drawGrass(ox, oy) {
+  ctx.fillStyle = '#1a5c1a';
+  ctx.fillRect(ox * SZ, oy * SZ + SZ * 2, SZ * 3, SZ);
+  const tufts = [
+    { x: ox * SZ + 2, y: oy * SZ + SZ, w: 4, h: SZ * 2 },
+    { x: ox * SZ + SZ - 1, y: oy * SZ, w: 5, h: SZ * 2 + 4 },
+    { x: ox * SZ + SZ * 2, y: oy * SZ + 4, w: 4, h: SZ * 2 },
+  ];
+  tufts.forEach(t => {
+    ctx.fillStyle = '#2d7a2d';
+    ctx.fillRect(t.x, t.y, t.w, t.h);
+    ctx.fillStyle = '#3d9e3d';
+    ctx.fillRect(t.x + 1, t.y + 1, t.w - 2, 4);
+  });
+  ctx.fillStyle = '#5ec45e';
+  ctx.fillRect(ox * SZ + 3, oy * SZ + SZ, 2, 3);
+  ctx.fillRect(ox * SZ + SZ, oy * SZ, 3, 3);
+  ctx.fillRect(ox * SZ + SZ * 2 + 1, oy * SZ + 4, 2, 3);
+  ctx.fillStyle = '#145214';
+  ctx.fillRect(ox * SZ, oy * SZ + SZ * 2, SZ * 3, 3);
+}
+
+function obsBlocked(obs) {
+  const s = new Set();
+  obs.forEach(o => {
+    for (let dx = 0; dx < 3; dx++)
+      for (let dy = 0; dy < 3; dy++)
+        s.add((o.x + dx) + ',' + (o.y + dy));
+  });
+  return s;
+}
+
+function genObstacles(count) {
+  const obs = [], forbidden = new Set();
+  for (let dx = -6; dx <= 8; dx++)
+    for (let dy = -4; dy <= 4; dy++)
+      forbidden.add((20 + dx) + ',' + (20 + dy));
+  let tries = 0;
+  while (obs.length < count && tries < 3000) {
+    tries++;
+    const x = 1 + Math.floor(Math.random() * (COLS - 4));
+    const y = 1 + Math.floor(Math.random() * (ROWS - 4));
+    let ok = true;
+    for (let dx = 0; dx < 3 && ok; dx++)
+      for (let dy = 0; dy < 3 && ok; dy++)
+        if (forbidden.has((x + dx) + ',' + (y + dy))) ok = false;
+    if (ok) {
+      obs.push({ x, y });
+      for (let dx = -1; dx <= 3; dx++)
+        for (let dy = -1; dy <= 3; dy++)
+          forbidden.add((x + dx) + ',' + (y + dy));
+    }
+  }
+  return obs;
+}
+
+function genFood(obs, sn) {
+  const blocked = obsBlocked(obs);
+  sn.forEach(s => blocked.add(s.x + ',' + s.y));
+  let x, y, tries = 0;
+  do {
+    x = 1 + Math.floor(Math.random() * (COLS - 2));
+    y = 1 + Math.floor(Math.random() * (ROWS - 2));
+    tries++;
+  } while (blocked.has(x + ',' + y) && tries < 2000);
+  return { x, y };
+}
+
+function initLevel(lv) {
+  level = lv;
+  foodEaten = 0;
+  obstacles = genObstacles(LEVELS[lv].obstacles);
+  snake = [];
+  for (let i = 0; i < 8; i++) snake.push({ x: 20 - i, y: 20 });
+  dir = { x: 1, y: 0 };
+  nextDir = { x: 1, y: 0 };
+  food = genFood(obstacles, snake);
+  document.getElementById('h-level').textContent = lv + 1;
+  document.getElementById('h-score').textContent = score;
+  document.getElementById('h-food').textContent = foodEaten;
+}
+
+function startGame() {
+  state = 'playing';
+  score = 0;
+  initLevel(0);
+  if (loopTimer) clearInterval(loopTimer);
+  loopTimer = setInterval(gameLoop, 120);
+}
+
+function drawBoard() {
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, 400, 400);
+  ctx.strokeStyle = '#efefef';
+  ctx.lineWidth = 0.5;
+  for (let i = 0; i <= COLS; i++) {
+    ctx.beginPath(); ctx.moveTo(i * SZ, 0); ctx.lineTo(i * SZ, 400); ctx.stroke();
+  }
+  for (let j = 0; j <= ROWS; j++) {
+    ctx.beginPath(); ctx.moveTo(0, j * SZ); ctx.lineTo(400, j * SZ); ctx.stroke();
+  }
+  ctx.strokeStyle = '#222';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(0, 0, 400, 400);
+}
+
+function drawObstacles() { obstacles.forEach(o => drawGrass(o.x, o.y)); }
+
+function drawFood() {
+  px(food.x, food.y, 1, 1, '#ff8c00');
+  ctx.fillStyle = '#ffb300';
+  ctx.fillRect(food.x * SZ + 2, food.y * SZ + 2, SZ - 4, SZ - 4);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(food.x * SZ + 3, food.y * SZ + 3, 3, 3);
+}
+
+function drawSnake(sn, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  sn.forEach((s, i) => {
+    ctx.fillStyle = i === 0 ? '#111' : '#333';
+    ctx.fillRect(s.x * SZ, s.y * SZ, SZ, SZ);
+    if (i !== 0) {
+      ctx.fillStyle = '#555';
+      ctx.fillRect(s.x * SZ + 1, s.y * SZ + 1, SZ - 2, SZ - 2);
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(s.x * SZ + 2, s.y * SZ + 2, 2, 2);
+      ctx.fillRect(s.x * SZ + SZ - 4, s.y * SZ + 2, 2, 2);
+    }
+  });
+  ctx.restore();
+}
+
+function gameLoop() {
+  if (state !== 'playing') return;
+  dir = nextDir;
+  const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+  const blocked = obsBlocked(obstacles);
+  if (
+    head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS ||
+    snake.some(s => s.x === head.x && s.y === head.y) ||
+    blocked.has(head.x + ',' + head.y)
+  ) {
+    state = 'dead';
+    clearInterval(loopTimer);
+    setTimeout(() => drawEndScreen(false), 200);
+    return;
+  }
+  snake.unshift(head);
+  if (head.x === food.x && head.y === food.y) {
+    foodEaten++;
+    score += 10 + level * 5;
+    document.getElementById('h-score').textContent = score;
+    document.getElementById('h-food').textContent = foodEaten;
+    if (foodEaten >= FOOD_PER_LEVEL) {
+      if (level >= 9) {
+        state = 'win';
+        clearInterval(loopTimer);
+        setTimeout(() => drawEndScreen(true), 200);
+        return;
+      }
+      state = 'levelup';
+      clearInterval(loopTimer);
+      drawLevelUp();
+      return;
+    }
+    food = genFood(obstacles, snake);
+  } else {
+    snake.pop();
+  }
+  drawBoard(); drawObstacles(); drawFood(); drawSnake(snake);
+}
+
+function drawReady() {
+  state = 'ready';
+  obstacles = genObstacles(LEVELS[0].obstacles);
+  demoSnake = [];
+  for (let i = 0; i < 8; i++) demoSnake.push({ x: 20 - i, y: 20 });
+  demoDir = { x: 1, y: 0 };
+  food = genFood(obstacles, demoSnake);
+  if (demoTimer) clearInterval(demoTimer);
+
+  function render() {
+    drawBoard(); drawObstacles(); drawFood();
+    drawSnake(demoSnake, 0.2);
+    ctx.fillStyle = 'rgba(255,255,255,0.80)';
+    ctx.fillRect(80, 120, 240, 160);
+    ctx.strokeStyle = '#222'; ctx.lineWidth = 3;
+    ctx.strokeRect(83, 123, 234, 154);
+    drawText('READY?', 200, 160, 20, '#111');
+    drawBtn('[ENTER] YES', 200, 202, 160, 28, '#111', '#fff');
+    drawBtn('[ESC]   NO', 200, 238, 160, 28, '#444', '#bbb');
+  }
+
+  function demoStep() {
+    if (state !== 'ready') return;
+    const head = demoSnake[0];
+    const blocked = obsBlocked(obstacles);
+    const dirs = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+    const dx = food.x - head.x, dy = food.y - head.y;
+    let preferred = Math.abs(dx) > Math.abs(dy)
+      ? [dx > 0 ? { x: 1, y: 0 } : { x: -1, y: 0 }, dy > 0 ? { x: 0, y: 1 } : { x: 0, y: -1 }]
+      : [dy > 0 ? { x: 0, y: 1 } : { x: 0, y: -1 }, dx > 0 ? { x: 1, y: 0 } : { x: -1, y: 0 }];
+    if (Math.random() < 0.2) preferred = preferred.reverse();
+    for (const d of [...preferred, ...dirs]) {
+      if (d.x === -demoDir.x && d.y === -demoDir.y) continue;
+      const nx = head.x + d.x, ny = head.y + d.y;
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      if (demoSnake.some(s => s.x === nx && s.y === ny)) continue;
+      if (blocked.has(nx + ',' + ny)) continue;
+      demoDir = d;
+      demoSnake.unshift({ x: nx, y: ny });
+      if (nx === food.x && ny === food.y) food = genFood(obstacles, demoSnake);
+      else demoSnake.pop();
+      break;
+    }
+    render();
+  }
+  render();
+  demoTimer = setInterval(demoStep, 130);
+  C._render = render;
+}
+
+function drawAskRetry() {
+  state = 'askretry';
+  if (demoTimer) clearInterval(demoTimer);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 400, 400);
+  drawText('GAME OVER', 200, 160, 28, '#ff3333');
+  drawText('再挑战一次？', 200, 218, 14, '#aaa');
+  drawBtn('[ENTER] YES', 200, 268, 160, 30, '#fff', '#000');
+  drawBtn('[ESC]   NO', 200, 308, 160, 30, '#333', '#888');
+}
+
+function drawWinAsk() {
+  state = 'askretry';
+  if (demoTimer) clearInterval(demoTimer);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 400, 400);
+  drawText('GAME CLEAR!', 200, 150, 26, '#00cc44');
+  drawText('SCORE: ' + score, 200, 195, 16, '#fff');
+  drawText('再挑战一次？', 200, 240, 14, '#aaa');
+  drawBtn('[ENTER] YES', 200, 285, 160, 30, '#fff', '#000');
+  drawBtn('[ESC]   NO', 200, 325, 160, 30, '#333', '#888');
+}
+
+function drawEndScreen(win) {
+  drawBoard(); drawObstacles(); drawFood(); drawSnake(snake);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.fillRect(80, 130, 240, 140);
+  ctx.strokeStyle = '#222'; ctx.lineWidth = 3;
+  ctx.strokeRect(83, 133, 234, 134);
+  if (win) {
+    drawText('CLEAR!', 200, 175, 26, '#007700');
+    drawText('SCORE: ' + score, 200, 210, 16, '#333');
+  } else {
+    drawText('GAME OVER', 200, 175, 22, '#cc0000');
+    drawText('SCORE: ' + score, 200, 210, 16, '#333');
+  }
+  drawBtn('[ENTER] NEXT', 200, 248, 180, 28, '#111', '#fff');
+  state = win ? 'win' : 'dead';
+}
+
+function drawLevelUp() {
+  drawBoard(); drawObstacles(); drawFood(); drawSnake(snake);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.fillRect(90, 140, 220, 120);
+  ctx.strokeStyle = '#222'; ctx.lineWidth = 3;
+  ctx.strokeRect(93, 143, 214, 114);
+  drawText('LEVEL ' + (level + 1) + ' CLEAR!', 200, 180, 16, '#004499');
+  drawText('SCORE: ' + score, 200, 210, 14, '#333');
+  drawBtn('[ENTER] NEXT', 200, 240, 160, 26, '#111', '#fff');
+}
+
+C.addEventListener('click', e => {
+  const rect = C.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  function inBtn(cx, cy, w, h) { return mx >= cx - w / 2 && mx <= cx + w / 2 && my >= cy - h / 2 && my <= cy + h / 2; }
+
+  if (state === 'ready') {
+    if (inBtn(200, 202, 160, 28)) { if (demoTimer) clearInterval(demoTimer); startGame(); }
+    if (inBtn(200, 238, 160, 28)) {
+      if (demoTimer) clearInterval(demoTimer);
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 400, 400);
+      drawText('GAME OVER', 200, 160, 28, '#ff3333');
+      drawText('再挑战一次？', 200, 218, 14, '#aaa');
+      drawBtn('[ENTER] YES', 200, 268, 160, 30, '#fff', '#000');
+      drawBtn('[ESC]   NO', 200, 308, 160, 30, '#333', '#888');
+      state = 'askretry';
+    }
+    return;
+  }
+  if (state === 'dead' || state === 'win') {
+    if (inBtn(200, 248, 180, 28)) { if (state === 'dead') drawAskRetry(); else drawWinAsk(); }
+    return;
+  }
+  if (state === 'askretry') {
+    if (inBtn(200, 268, 160, 30) || inBtn(200, 285, 160, 30)) { score = 0; drawReady(); }
+    if (inBtn(200, 308, 160, 30) || inBtn(200, 325, 160, 30)) {
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 400, 400);
+      drawText('GAME OVER', 200, 160, 28, '#ff3333');
+      drawText('再挑战一次？', 200, 218, 14, '#aaa');
+      drawBtn('[ENTER] YES', 200, 268, 160, 30, '#fff', '#000');
+      drawBtn('[ESC]   NO', 200, 308, 160, 30, '#333', '#888');
+    }
+    return;
+  }
+  if (state === 'levelup') {
+    if (inBtn(200, 240, 160, 26)) {
+      initLevel(level + 1);
+      state = 'playing';
+      if (loopTimer) clearInterval(loopTimer);
+      loopTimer = setInterval(gameLoop, Math.max(60, 120 - level * 8));
+    }
+    return;
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (state === 'ready') {
+    if (e.key === 'Enter') { if (demoTimer) clearInterval(demoTimer); startGame(); }
+    if (e.key === 'Escape') {
+      if (demoTimer) clearInterval(demoTimer);
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 400, 400);
+      drawText('GAME OVER', 200, 160, 28, '#ff3333');
+      drawText('再挑战一次？', 200, 218, 14, '#aaa');
+      drawBtn('[ENTER] YES', 200, 268, 160, 30, '#fff', '#000');
+      drawBtn('[ESC]   NO', 200, 308, 160, 30, '#333', '#888');
+      state = 'askretry';
+    }
+    return;
+  }
+  if (state === 'dead' || state === 'win') {
+    if (e.key === 'Enter') { if (state === 'dead') drawAskRetry(); else drawWinAsk(); }
+    return;
+  }
+  if (state === 'askretry') {
+    if (e.key === 'Enter') { score = 0; drawReady(); }
+    if (e.key === 'Escape') {
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 400, 400);
+      drawText('GAME OVER', 200, 160, 28, '#ff3333');
+      drawText('再挑战一次？', 200, 218, 14, '#aaa');
+      drawBtn('[ENTER] YES', 200, 268, 160, 30, '#fff', '#000');
+      drawBtn('[ESC]   NO', 200, 308, 160, 30, '#333', '#888');
+    }
+    return;
+  }
+  if (state === 'levelup') {
+    if (e.key === 'Enter') {
+      initLevel(level + 1);
+      state = 'playing';
+      if (loopTimer) clearInterval(loopTimer);
+      loopTimer = setInterval(gameLoop, Math.max(60, 120 - level * 8));
+    }
+    return;
+  }
+  if (state === 'playing') {
+    if ((e.key === 'ArrowUp' || e.key === 'w') && dir.y !== 1) nextDir = { x: 0, y: -1 };
+    if ((e.key === 'ArrowDown' || e.key === 's') && dir.y !== -1) nextDir = { x: 0, y: 1 };
+    if ((e.key === 'ArrowLeft' || e.key === 'a') && dir.x !== 1) nextDir = { x: -1, y: 0 };
+    if ((e.key === 'ArrowRight' || e.key === 'd') && dir.x !== -1) nextDir = { x: 1, y: 0 };
+    e.preventDefault();
+  }
+});
+
+drawReady();
+</script>
+</body>
+</html>
